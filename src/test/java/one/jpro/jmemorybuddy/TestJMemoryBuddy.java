@@ -286,4 +286,19 @@ public class TestJMemoryBuddy {
         AssertionError e = Assertions.assertThrows(AssertionError.class, () -> JMemoryBuddy.assertCollectable(ref));
         Assertions.assertTrue(e.getMessage().contains("too late"), e.getMessage());
     }
+
+    @Test
+    public void leakWithFailingToString() {
+        Object leaked = new Object() {
+            @Override
+            public String toString() { throw new IllegalStateException("bad toString"); }
+        };
+        String output = outputOf(() -> {
+            AssertionError e = Assertions.assertThrows(AssertionError.class, () ->
+                    JMemoryBuddy.memoryTest(checker -> checker.assertCollectable(leaked)));
+            Assertions.assertTrue(e.getMessage().contains("should be collected"), e.getMessage());
+        });
+        Assertions.assertTrue(output.contains("Creating Heapdump"), output);
+        java.lang.ref.Reference.reachabilityFence(leaked);
+    }
 }

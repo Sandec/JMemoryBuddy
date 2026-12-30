@@ -73,7 +73,7 @@ public class JMemoryBuddy {
         List<WeakReference<?>> references = Collections.singletonList(weakReference);
         List<String> late = awaitCollected(references);
         if (!late.isEmpty()) {
-            if (describeUncollected(references).isEmpty()) {
+            if (allCollected(references)) {
                 throw collectedTooLate(late, start);
             }
             long id = nextId();
@@ -115,10 +115,22 @@ public class JMemoryBuddy {
         List<String> result = new LinkedList<>();
         for (WeakReference<?> reference : references) {
             Object element = reference.get();
-            // a new String, because toString of a String would keep it alive
-            if (element != null) result.add(new StringBuilder().append(element).toString());
+            if (element != null) result.add(describe(element));
         }
         return result;
+    }
+
+    private static String describe(Object element) {
+        try {
+            // a new String, because toString of a String would keep it alive
+            return new StringBuilder().append(element).toString();
+        } catch (RuntimeException e) {
+            return element.getClass().getName() + " (toString failed: " + e + ")";
+        }
+    }
+
+    private static boolean allCollected(List<WeakReference<?>> references) {
+        return references.stream().allMatch(reference -> reference.get() == null);
     }
 
     private static AssertionError collectedTooLate(List<String> late, long startNanos) {
@@ -222,12 +234,14 @@ public class JMemoryBuddy {
 
         long start = System.nanoTime();
         List<String> late = awaitCollected(toBeCollected);
-        boolean failed = !describeUncollected(toBeCollected).isEmpty();
-
+        boolean failed = false;
         for (AssertNotCollectable wRef: toBeNotCollected) {
             if (!checkNotCollectable(wRef.getWeakReference())) {
                 failed = true;
             };
+        }
+        if (!allCollected(toBeCollected)) {
+            failed = true;
         }
 
         if (failed) {
@@ -343,7 +357,7 @@ public class JMemoryBuddy {
         @Override
         public String toString() {
             Object el = assertCollectable.get();
-            return el != null ? el.toString() : "null";
+            return el != null ? describe(el) : "null";
         }
     }
 
