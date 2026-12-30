@@ -8,8 +8,10 @@ import java.io.IOException;
 import java.lang.management.ManagementFactory;
 import java.lang.ref.WeakReference;
 import java.text.SimpleDateFormat;
+import java.util.Collections;
 import java.util.Date;
 import java.util.LinkedList;
+import java.util.List;
 import java.util.Objects;
 import java.util.function.Consumer;
 
@@ -19,6 +21,8 @@ import java.util.function.Consumer;
  * Checkout <a href="https://github.com/Sandec/JMemoryBuddy">https://github.com/Sandec/JMemoryBuddy</a> for more documentation.
  */
 public class JMemoryBuddy {
+
+    private static final int NOT_COLLECTED = -1;
 
     private static final int steps;
     private static final int testDuration;
@@ -65,7 +69,13 @@ public class JMemoryBuddy {
      * @param weakReference The WeakReference to check.
      */
     public static void assertCollectable(WeakReference<?> weakReference) {
-        if (!checkCollectable(weakReference)) {
+        long start = System.nanoTime();
+        List<WeakReference<?>> references = Collections.singletonList(weakReference);
+        List<String> late = awaitCollected(references);
+        if (!late.isEmpty()) {
+            if (allCollected(references)) {
+                throw collectedTooLate(late, start);
+            }
             long id = nextId();
             // The marker is found in the dump (by class + id) and its weak referent is the leaked object.
             AssertCollectable marker = new AssertCollectable(weakReference, id);
@@ -81,7 +91,72 @@ public class JMemoryBuddy {
      * @return Returns true, when the provided WeakReference can be collected.
      */
     public static boolean checkCollectable(WeakReference<?> weakReference) {
-        return checkCollectable(steps, weakReference) > 0;
+        int stepsLeft = checkCollectable(steps, weakReference);
+        warnIfSlow(stepsLeft);
+        return stepsLeft != NOT_COLLECTED;
+    }
+
+    /**
+     * Waits until all references are collected. When the limit is exceeded, it waits once more as long,
+     * to tell a late collection from a leak.
+     * @return the references which were not collected within the limit.
+     */
+    private static List<String> awaitCollected(List<WeakReference<?>> references) {
+        int stepsLeft = checkCollectable(references);
+        warnIfSlow(stepsLeft);
+        if (stepsLeft != NOT_COLLECTED) return Collections.emptyList();
+
+        List<String> late = describeUncollected(references);
+        if (!late.isEmpty()) checkCollectable(references);
+        return late;
+    }
+
+    private static List<String> describeUncollected(List<WeakReference<?>> references) {
+        List<String> result = new LinkedList<>();
+        for (WeakReference<?> reference : references) {
+            Object element = reference.get();
+            if (element != null) result.add(describe(element));
+        }
+        return result;
+    }
+
+    private static String describe(Object element) {
+        try {
+            // a new String, because toString of a String would keep it alive
+            return new StringBuilder().append(element).toString();
+        } catch (RuntimeException e) {
+            return element.getClass().getName() + " (toString failed: " + e + ")";
+        }
+    }
+
+    private static boolean allCollected(List<WeakReference<?>> references) {
+        return references.stream().allMatch(reference -> reference.get() == null);
+    }
+
+    private static AssertionError collectedTooLate(List<String> late, long startNanos) {
+        return new AssertionError("The following references were collected too late: " + late
+                + ". This took " + (System.nanoTime() - startNanos) / 1_000_000 + "ms, more than the limit of " + steps
+                + " steps. It's not a leak, but the test might need a higher jmemorybuddy.testDuration (currently "
+                + testDuration + "ms).");
+    }
+
+    private static void warnIfSlow(int stepsLeft) {
+        int stepsUsed = steps - stepsLeft;
+        if (stepsLeft != NOT_COLLECTED && stepsUsed * 2 > steps) {
+            System.out.println("Warning test seems to be unstable. time used: " + stepsUsed * 100 / steps + "%");
+        }
+    }
+
+    /** @return the steps left of the shared limit, or NOT_COLLECTED. */
+    private static int checkCollectable(List<WeakReference<?>> references) {
+        int stepsLeft = steps;
+        boolean allCollected = true;
+        for (WeakReference<?> reference : references) {
+            int result = checkCollectable(stepsLeft, reference);
+            if (result == NOT_COLLECTED) allCollected = false;
+            stepsLeft = Math.max(result, 0);
+        }
+        return allCollected ? stepsLeft : NOT_COLLECTED;
     }
 
     private static int checkCollectable(int stepsLeft, WeakReference<?> weakReference) {
@@ -105,12 +180,7 @@ public class JMemoryBuddy {
             System.runFinalization();
         }
 
-        if (weakReference.get() == null && counter < steps / 3) {
-            int percentageUsed = (steps - counter) / steps * 100;
-            System.out.println("Warning test seems to be unstable. time used: " + percentageUsed + "%");
-        }
-
-        return counter;
+        return weakReference.get() == null ? counter : NOT_COLLECTED;
     }
 
     /**
@@ -162,19 +232,16 @@ public class JMemoryBuddy {
             }
         });
 
-        int stepsLeft = steps;
+        long start = System.nanoTime();
+        List<String> late = awaitCollected(toBeCollected);
         boolean failed = false;
-
-        for (WeakReference<?> wRef: toBeCollected) {
-            stepsLeft = checkCollectable(stepsLeft, wRef);
-        }
-        if (stepsLeft == 0) {
-            failed = true;
-        }
         for (AssertNotCollectable wRef: toBeNotCollected) {
             if (!checkNotCollectable(wRef.getWeakReference())) {
                 failed = true;
             };
+        }
+        if (!allCollected(toBeCollected)) {
+            failed = true;
         }
 
         if (failed) {
@@ -200,6 +267,9 @@ public class JMemoryBuddy {
             } else {
                 throw new AssertionError("The following references should be collected: " + toBeCollectedMarked + " and " + toBeNotCollected.size() + " should not be collected: " + toBeNotCollectedMarked);
             }
+        }
+        if (!late.isEmpty()) {
+            throw collectedTooLate(late, start);
         }
     }
 
@@ -287,7 +357,7 @@ public class JMemoryBuddy {
         @Override
         public String toString() {
             Object el = assertCollectable.get();
-            return el != null ? el.toString() : "null";
+            return el != null ? describe(el) : "null";
         }
     }
 

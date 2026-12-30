@@ -1,3 +1,8 @@
+### 0.6.1 (unreleased)
+* When something isn't collected in time, JMemoryBuddy now waits up to twice as long. If it is collected by then, the test fails with "collected too late" instead of reporting a leak.
+* The "unstable" warning is now printed when more than 50% of the time was used, and shows the correct percentage. Before, it was always 0% or 100%.
+* An object that is collected in the last step no longer fails the test.
+
 ### 0.6.0 (June 14, 2026)
 * On a failed leak check, JMemoryBuddy now reads back the heap dump it creates and prints the strong-reference path from a GC root to each not-collected object — no need to open VisualVM/MAT for the common case. Dependency-free; disable with `-Djmemorybuddy.printPath=false`.
 
