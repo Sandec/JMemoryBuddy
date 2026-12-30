@@ -4,6 +4,8 @@ package one.jpro.jmemorybuddy;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
 import java.lang.ref.WeakReference;
 import java.util.List;
 
@@ -219,4 +221,69 @@ public class TestJMemoryBuddy {
     @Test public void chain10()   { chainOfDepth(10); }
     @Test public void chain100()  { chainOfDepth(100); }
     @Test public void chain1000() { chainOfDepth(1000); }
+
+    private static Object held;
+
+    private static class GCCounter {
+        final int remaining;
+        GCCounter(int remaining) { this.remaining = remaining; }
+
+        @Override
+        protected void finalize() {
+            if (remaining <= 1) held = null; else new GCCounter(remaining - 1);
+        }
+    }
+
+    /** By default there is 1 GC before the 10 steps: an object released after 10 GCs is collected in the last step. */
+    private static void releasedAfterGCs(int gcs) {
+        JMemoryBuddy.memoryTest(checker -> {
+            held = new Object() {
+                @Override
+                public String toString() { return "lateObject"; }
+            };
+            checker.assertCollectable(held);
+            new GCCounter(gcs);
+        });
+    }
+
+    private static String outputOf(Runnable action) {
+        PrintStream original = System.out;
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        System.setOut(new PrintStream(out, true));
+        try {
+            action.run();
+        } finally {
+            System.setOut(original);
+        }
+        return out.toString();
+    }
+
+    @Test
+    public void collectedInTheLastStep() {
+        releasedAfterGCs(10);
+    }
+
+    @Test
+    public void warnsWithThePercentageUsed() {
+        String output = outputOf(() -> releasedAfterGCs(8));
+        Assertions.assertTrue(output.matches("(?s).*time used: [6-9]0%.*"), output);
+    }
+
+    @Test
+    public void collectedTooLate() {
+        String output = outputOf(() -> {
+            AssertionError e = Assertions.assertThrows(AssertionError.class, () -> releasedAfterGCs(14));
+            Assertions.assertTrue(e.getMessage().contains("too late") && e.getMessage().contains("lateObject"), e.getMessage());
+        });
+        Assertions.assertFalse(output.contains("Creating Heapdump"), output);
+    }
+
+    @Test
+    public void weakReferenceCollectedTooLate() {
+        held = new String("lateString"); // toString returns the object itself
+        WeakReference<Object> ref = new WeakReference<>(held);
+        new GCCounter(14);
+        AssertionError e = Assertions.assertThrows(AssertionError.class, () -> JMemoryBuddy.assertCollectable(ref));
+        Assertions.assertTrue(e.getMessage().contains("too late"), e.getMessage());
+    }
 }

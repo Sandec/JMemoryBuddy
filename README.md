@@ -92,7 +92,7 @@ The following values usually shouldn't be changed but might be useful to make te
 | Tables        | Effect           | Default  |
 | ------------- |:-------------:| -----:|
 | -Djmemorybuddy.steps     | Maximum number of times we check whether something is collectable. You probably shouldn't change it. | 10 |
-| -Djmemorybuddy.testDuration | Maximum time in ms used to check whether something is collectable. You probably shouldn't change it. | 1000 |
+| -Djmemorybuddy.testDuration | Maximum time in ms used to check whether something is collectable. On failure, it waits up to twice as long to tell a late collection from a leak. | 1000 |
 | -Djmemorybuddy.garbageAmount     | How much garbage is created to stimulate the garbage collector | 999999 |
 
 
